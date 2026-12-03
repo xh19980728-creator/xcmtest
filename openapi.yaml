@@ -1,0 +1,803 @@
+openapi: 3.1.1
+info:
+  title: Omni Workbench 工坊服务 API
+  version: 0.1.0
+  description: |
+    接收企业 CAS 身份及 Workbench 导出的组件包和 Skill 包。
+    业务 API 使用工坊签发的 Bearer Token。服务端从会话确定当前租户、操作者和权限。
+    使用 HTTPS 部署。时间为 UTC，资源 ID 和游标按不透明字符串处理。
+servers:
+  - url: /
+security:
+  - workshopBearer: []
+tags:
+  - name: 服务
+  - name: 账号
+  - name: 上传
+  - name: 目录
+  - name: 管理
+
+paths:
+  /healthz:
+    get:
+      operationId: getHealth
+      tags: [服务]
+      summary: 检查服务和数据库是否可响应
+      security: []
+      responses:
+        '200':
+          description: 正常
+          headers: &requestHeaders
+            X-Request-Id: { $ref: '#/components/headers/RequestId' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { const: ok }
+              example: { status: ok }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/auth/cas/exchange:
+    post:
+      operationId: exchangeCasTicket
+      tags: [账号]
+      summary: 使用企业 CAS Service Ticket 换取工坊会话
+      description: |
+        ST 必须为注册的工坊 service 签发。后端向可信 CAS 验票、同步账号资料并签发短时会话。
+        首次成功换票自动开户。换票响应丢失时，重新申请 ST 后再换票。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serviceTicket]
+              additionalProperties: false
+              properties:
+                serviceTicket:
+                  type: string
+                  format: password
+                  pattern: '^ST-[A-Za-z0-9._~-]{1,1021}$'
+            example: { serviceTicket: ST-example-workshop-service-ticket }
+      responses:
+        '200':
+          description: 工坊会话及本人账号资料
+          headers:
+            X-Request-Id: { $ref: '#/components/headers/RequestId' }
+            Cache-Control:
+              schema: { const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMedia' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/me:
+    get:
+      operationId: getCurrentUser
+      tags: [账号]
+      summary: 查询本人账号资料
+      responses:
+        '200': { $ref: '#/components/responses/CurrentUser' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    patch:
+      operationId: updateCurrentNickname
+      tags: [账号]
+      summary: 设置或清除本人昵称
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [nickname]
+              additionalProperties: false
+              properties:
+                nickname: { $ref: '#/components/schemas/Nickname' }
+            examples:
+              set: { value: { nickname: 林同学 } }
+              clear: { value: { nickname: null } }
+      responses:
+        '200': { $ref: '#/components/responses/CurrentUser' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMedia' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/auth/logout:
+    post:
+      operationId: revokeCurrentSession
+      tags: [账号]
+      summary: 撤销当前工坊会话
+      responses:
+        '204':
+          description: 已撤销
+          headers: *requestHeaders
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/admin/users:
+    get:
+      operationId: listTenantUsers
+      tags: [管理]
+      summary: 管理员查询本租户账号
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/AccountStatus' }
+      responses:
+        '200':
+          description: 账号分页结果
+          headers: *requestHeaders
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AccountPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/admin/users/{userId}:
+    parameters:
+      - name: userId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Id' }
+    patch:
+      operationId: updateTenantUserStatus
+      tags: [管理]
+      summary: 停用或恢复本租户账号
+      description: 停用立即撤销该账号全部工坊会话。租户必须保留至少一名有效管理员。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              additionalProperties: false
+              properties:
+                status: { $ref: '#/components/schemas/AccountStatus' }
+            example: { status: disabled }
+      responses:
+        '200':
+          description: 更新后的账号概要
+          headers: *requestHeaders
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AccountSummary' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMedia' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/uploads:
+    post:
+      operationId: submitPackageUpload
+      tags: [上传]
+      summary: 上传一个组件或 Skill 包
+      description: |
+        metadata 与 file 各出现一次。metadata 使用 UTF-8 JSON，最大 8 KiB。
+        组件使用 application/json，最大 64 MiB。Skill 使用 application/zip，最大 21 MiB。
+        文件名最长 180 字符，由客户端作为 multipart 文件名提供。
+        字节数和摘要必须基于原始文件。收到 validating 后按 Location 查询回执。
+        同一用户重试相同幂等键及相同内容返回原回执。客户端发送新逻辑请求时生成新的幂等键。
+        文件校验后的条目或版本冲突通过 rejected 回执返回。已删除版本的版本号不会重新分配。
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [metadata, file]
+              properties:
+                metadata: { $ref: '#/components/schemas/UploadMetadata' }
+                file:
+                  description: 原始导出文件字节
+                  maxLength: 67108864
+            encoding:
+              metadata: { contentType: application/json }
+              file: { contentType: 'application/json, application/zip' }
+      responses:
+        '200': { $ref: '#/components/responses/ExistingUpload' }
+        '202':
+          description: 已接收并排队校验
+          headers: &uploadHeaders
+            X-Request-Id: { $ref: '#/components/headers/RequestId' }
+            Location:
+              description: 上传回执的查询路径
+              schema: { type: string, format: uri-reference }
+              example: /api/v1/uploads/9b21c3a0-4eb7-4ffd-a237-d14fcfc1c69d
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ValidatingUpload' }
+              example:
+                uploadId: 9b21c3a0-4eb7-4ffd-a237-d14fcfc1c69d
+                kind: skill
+                status: validating
+                sizeBytes: 14203
+                sha256: 111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0000
+                createdAt: '2026-12-03T02:15:00Z'
+                updatedAt: '2026-12-03T02:15:00Z'
+                pollAfterSeconds: 2
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMedia' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/uploads/{uploadId}:
+    parameters:
+      - name: uploadId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Id' }
+    get:
+      operationId: getUploadReceipt
+      tags: [上传]
+      summary: 上传人查询校验结果
+      description: 校验完成前轮询 validating，收到 accepted 或 rejected 后停止。
+      responses:
+        '200':
+          description: 上传回执
+          headers: *requestHeaders
+          content: &uploadReceiptContent
+            application/json:
+              schema: { $ref: '#/components/schemas/UploadReceipt' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/packages:
+    get:
+      operationId: listPackages
+      tags: [目录]
+      summary: 查询我的包或本租户共享目录
+      description: mine 按最新入库的可见版本排序。shared 按最近发布且仍可见的版本排序。
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: scope
+          in: query
+          schema: { type: string, enum: [mine, shared], default: shared }
+        - name: kind
+          in: query
+          schema: { $ref: '#/components/schemas/PackageKind' }
+        - name: q
+          in: query
+          description: 按当前可见版本的标题、描述或包内安装标识匹配。
+          schema: { type: string, maxLength: 120 }
+      responses:
+        '200':
+          description: 包条目的分页结果
+          headers: *requestHeaders
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PackagePage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/packages/{packageId}/versions:
+    parameters:
+      - name: packageId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Id' }
+    get:
+      operationId: listPackageVersions
+      tags: [目录]
+      summary: 查询当前账号可见的包版本
+      description: 按创建时间从新到旧排列。不存在任何可见版本时返回 404。
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 可见版本的分页结果
+          headers: *requestHeaders
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VersionPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/versions/{versionId}/actions:
+    parameters:
+      - $ref: '#/components/parameters/VersionId'
+    post:
+      operationId: actOnPackageVersion
+      tags: [目录, 管理]
+      summary: 提审、撤回、审批、下架或删除版本
+      description: |
+        作者可将 ready 提交审核，也可撤回 pending_review。
+        本租户其他管理员可批准或驳回 pending_review。作者或本租户管理员可下架已发布版本。
+        作者可删除 ready、review_rejected 或 withdrawn 版本。
+        expectedRevision 来自最新版本信息。使用相同幂等键重试相同请求会返回原操作结果。
+        新操作遇到旧 revision 或无效状态转换返回 409 INVALID_STATE。
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/VersionAction' }
+            examples:
+              submit: { value: { action: submit, expectedRevision: 1 } }
+              reject: { value: { action: reject, expectedRevision: 2, reason: 请补充运行说明。 } }
+      responses:
+        '200':
+          description: 此操作产生的版本状态及 revision
+          headers: *requestHeaders
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Version' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMedia' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/versions/{versionId}/download:
+    parameters:
+      - $ref: '#/components/parameters/VersionId'
+    get:
+      operationId: downloadPackageVersion
+      tags: [目录]
+      summary: 下载包的原始导出文件
+      description: |
+        同租户成员可下载已发布版本。作者可下载自己的私有、送审和驳回版本。
+        同租户管理员可读取送审包。下架后关闭下载。
+        按原始字节保存响应并校验 SHA-256，即使响应类型为 application/json 也不应重新序列化。
+      responses:
+        '200':
+          description: 原始文件字节
+          headers:
+            X-Request-Id: { $ref: '#/components/headers/RequestId' }
+            Content-Length:
+              schema: { type: integer, minimum: 1 }
+            Content-Disposition:
+              schema: { type: string }
+              example: 'attachment; filename="example.component.json"'
+            ETag:
+              description: 双引号包裹的原始文件 SHA-256。
+              schema: { type: string, pattern: '^"[0-9a-f]{64}"$' }
+            Cache-Control:
+              schema: { const: 'private, no-store' }
+          content:
+            application/json:
+              schema: {}
+            application/zip:
+              schema: {}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api/v1/admin/reviews:
+    get:
+      operationId: listPendingReviews
+      tags: [管理]
+      summary: 管理员查询本租户送审版本
+      description: 按提交时间从旧到新排列。管理员无法批准或驳回自己的版本。
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 待审核版本的分页结果
+          headers: *requestHeaders
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReviewPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+components:
+  securitySchemes:
+    workshopBearer:
+      type: http
+      scheme: bearer
+      description: 工坊换票接口签发的不透明会话凭证。有效期默认 1800 秒，请以 expiresIn 为准。
+  headers:
+    RequestId:
+      description: 本次请求 ID，用于与服务端日志及错误响应关联。
+      schema: { $ref: '#/components/schemas/Id' }
+    RetryAfter:
+      description: 建议重试前等待的秒数。
+      schema: { type: integer, minimum: 1 }
+  parameters:
+    Cursor:
+      name: cursor
+      in: query
+      description: 原样提交同一查询条件下上次响应的 nextCursor。
+      schema: { type: string, minLength: 1 }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    VersionId:
+      name: versionId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Id' }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: 客户端生成的 UUID。重试同一逻辑请求时沿用原值，默认保留 7 天。
+      schema: { $ref: '#/components/schemas/Id' }
+      example: af3dd2c4-4ac1-4cc8-9612-a9527b073493
+  responses:
+    CurrentUser:
+      description: 本人账号资料
+      headers: *requestHeaders
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/CurrentUser' }
+          example:
+            userId: c8ce9d50-c4e5-4a1f-8b6f-78b74a7e98c2
+            tenantId: demo
+            nickname: 林同学
+            displayName: 林同学
+            email: null
+            role: member
+            status: active
+            createdAt: '2026-12-03T02:00:00Z'
+            updatedAt: '2026-12-03T02:15:00Z'
+            lastLoginAt: '2026-12-03T02:10:00Z'
+    ExistingUpload:
+      description: 同一幂等键对应的既有回执
+      headers: *uploadHeaders
+      content: *uploadReceiptContent
+    BadRequest:
+      description: INVALID_REQUEST。字段缺失、多余、类型不对或分页参数无效。
+      headers: *requestHeaders
+      content: &problemContent
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unauthorized:
+      description: AUTH_REQUIRED。会话或票据不存在、无效、过期，或票据已被消费。
+      headers:
+        X-Request-Id: { $ref: '#/components/headers/RequestId' }
+        WWW-Authenticate:
+          schema: { const: Bearer }
+      content: *problemContent
+    Forbidden:
+      description: FORBIDDEN 或 ACCOUNT_DISABLED。权限不足或当前换票的账号已停用。
+      headers: *requestHeaders
+      content: *problemContent
+    NotFound:
+      description: NOT_FOUND。对象不存在、属于其他租户或对当前账号不可见。
+      headers: *requestHeaders
+      content: *problemContent
+    Conflict:
+      description: IDEMPOTENCY_CONFLICT 或 INVALID_STATE。幂等键被用于不同请求，或对象当前状态不允许操作。
+      headers: *requestHeaders
+      content: *problemContent
+    TooLarge:
+      description: PACKAGE_TOO_LARGE。请求、文件或租户存储配额超限。
+      headers: *requestHeaders
+      content: *problemContent
+    UnsupportedMedia:
+      description: UNSUPPORTED_MEDIA。Content-Type 或上传部件媒体类型不受支持。
+      headers: *requestHeaders
+      content: *problemContent
+    Unprocessable:
+      description: CHECKSUM_MISMATCH 或 PACKAGE_INVALID。原始大小、摘要或已有条目的包类型不匹配。
+      headers: *requestHeaders
+      content: *problemContent
+    RateLimited:
+      description: RATE_LIMITED。请求过频。
+      headers: &retryHeaders
+        X-Request-Id: { $ref: '#/components/headers/RequestId' }
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content: *problemContent
+    ServiceUnavailable:
+      description: SERVICE_UNAVAILABLE。当前服务或依赖暂时不可用。按 Retry-After 重试。
+      headers: *retryHeaders
+      content: *problemContent
+    InternalError:
+      description: INTERNAL_ERROR。服务暂时无法完成请求。
+      headers: *requestHeaders
+      content: *problemContent
+  schemas:
+    Id:
+      type: string
+      format: uuid
+    Sha256:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+    Timestamp:
+      type: string
+      format: date-time
+    OptionalTimestamp:
+      type: [string, 'null']
+      format: date-time
+    Nickname:
+      type: [string, 'null']
+      description: 去除首尾空白后为 1–40 字符，控制字符不允许。null 清除昵称。
+      minLength: 1
+      maxLength: 40
+    AccountStatus:
+      type: string
+      enum: [active, disabled]
+    AccountSummary:
+      type: object
+      required: [userId, tenantId, displayName, role, status, createdAt, updatedAt, lastLoginAt]
+      properties:
+        userId: { $ref: '#/components/schemas/Id' }
+        tenantId: { type: string }
+        displayName: { type: string }
+        role: { type: string, enum: [member, admin] }
+        status: { $ref: '#/components/schemas/AccountStatus' }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+        updatedAt: { $ref: '#/components/schemas/Timestamp' }
+        lastLoginAt: { $ref: '#/components/schemas/OptionalTimestamp' }
+    CurrentUser:
+      allOf:
+        - $ref: '#/components/schemas/AccountSummary'
+        - type: object
+          required: [nickname, email]
+          properties:
+            nickname: { $ref: '#/components/schemas/Nickname' }
+            email: { type: [string, 'null'], format: email }
+    Session:
+      type: object
+      required: [accessToken, tokenType, expiresIn, user]
+      properties:
+        accessToken: { type: string, format: password }
+        tokenType: { const: Bearer }
+        expiresIn:
+          type: integer
+          minimum: 1
+          description: 自签发起的有效秒数。
+        user: { $ref: '#/components/schemas/CurrentUser' }
+    PackageKind:
+      type: string
+      enum: [component, skill]
+    UploadMetadata:
+      type: object
+      required: [kind, sizeBytes, sha256]
+      additionalProperties: false
+      properties:
+        kind: { $ref: '#/components/schemas/PackageKind' }
+        packageId:
+          $ref: '#/components/schemas/Id'
+          description: 给已有条目增加版本时填写。
+        version:
+          type: string
+          description: Skill 的发布版本。组件从 manifest.version 读取。
+          maxLength: 48
+          pattern: '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$'
+        sizeBytes: { type: integer, minimum: 1 }
+        sha256: { $ref: '#/components/schemas/Sha256' }
+        releaseNotes: { type: string, maxLength: 1000 }
+      if:
+        properties:
+          kind: { const: skill }
+      then:
+        required: [version]
+        properties:
+          sizeBytes: { maximum: 22020096 }
+      else:
+        not:
+          required: [version]
+        properties:
+          sizeBytes: { maximum: 67108864 }
+      examples:
+        - kind: skill
+          version: 1.0.0
+          sizeBytes: 14203
+          sha256: 111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0000
+          releaseNotes: 首个共享候选版本
+    UploadBase:
+      type: object
+      required: [uploadId, status, kind, sha256, sizeBytes, createdAt, updatedAt]
+      properties:
+        uploadId: { $ref: '#/components/schemas/Id' }
+        status: { type: string }
+        kind: { $ref: '#/components/schemas/PackageKind' }
+        sha256: { $ref: '#/components/schemas/Sha256' }
+        sizeBytes: { type: integer, minimum: 1 }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+        updatedAt: { $ref: '#/components/schemas/Timestamp' }
+    ValidatingUpload:
+      allOf:
+        - $ref: '#/components/schemas/UploadBase'
+        - type: object
+          required: [pollAfterSeconds]
+          properties:
+            status: { const: validating }
+            pollAfterSeconds: { type: integer, minimum: 1 }
+    AcceptedUpload:
+      allOf:
+        - $ref: '#/components/schemas/UploadBase'
+        - type: object
+          required: [packageId, versionId, version]
+          properties:
+            status: { const: accepted }
+            packageId: { $ref: '#/components/schemas/Id' }
+            versionId: { $ref: '#/components/schemas/Id' }
+            version: { type: string }
+    RejectedUpload:
+      allOf:
+        - $ref: '#/components/schemas/UploadBase'
+        - type: object
+          required: [error]
+          properties:
+            status: { const: rejected }
+            error:
+              type: object
+              required: [code, detail]
+              properties:
+                code:
+                  type: string
+                  description: 包含 PACKAGE_INVALID、PACKAGE_EXISTS、VERSION_CONFLICT、ACCOUNT_DISABLED 或 SERVICE_UNAVAILABLE 等。
+                detail: { type: string }
+                field: { type: string }
+    UploadReceipt:
+      oneOf:
+        - $ref: '#/components/schemas/ValidatingUpload'
+        - $ref: '#/components/schemas/AcceptedUpload'
+        - $ref: '#/components/schemas/RejectedUpload'
+    VersionStatus:
+      type: string
+      enum: [ready, pending_review, published, review_rejected, withdrawn, deleted]
+    Version:
+      type: object
+      required: [versionId, version, status, revision, sizeBytes, sha256, releaseNotes, createdAt, publishedAt]
+      properties:
+        versionId: { $ref: '#/components/schemas/Id' }
+        version: { type: string }
+        status: { $ref: '#/components/schemas/VersionStatus' }
+        revision: { type: integer, minimum: 1 }
+        sizeBytes: { type: integer, minimum: 1 }
+        sha256: { $ref: '#/components/schemas/Sha256' }
+        releaseNotes: { type: [string, 'null'] }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+        publishedAt: { $ref: '#/components/schemas/OptionalTimestamp' }
+        reason:
+          type: string
+          description: 驳回或下架理由，仅对该版本作者和可访问该记录的管理员返回。
+    VersionAction:
+      type: object
+      required: [action, expectedRevision]
+      additionalProperties: false
+      properties:
+        action: { type: string, enum: [submit, cancel, approve, reject, withdraw, delete] }
+        expectedRevision: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: reject 和 withdraw 时必填，其他操作省略。
+      if:
+        properties:
+          action: { enum: [reject, withdraw] }
+      then:
+        required: [reason]
+      else:
+        not:
+          required: [reason]
+    Package:
+      type: object
+      required: [packageId, kind, nativeKey, title, description, publisherName, latestVersion]
+      properties:
+        packageId: { $ref: '#/components/schemas/Id' }
+        kind: { $ref: '#/components/schemas/PackageKind' }
+        nativeKey: { type: string, description: 包内安装标识。 }
+        title: { type: string }
+        description: { type: string }
+        publisherName: { type: string }
+        latestVersion: { $ref: '#/components/schemas/Version' }
+    Review:
+      allOf:
+        - $ref: '#/components/schemas/Version'
+        - type: object
+          required: [packageId, kind, nativeKey, title, description, publisherName, submittedAt]
+          properties:
+            status: { const: pending_review }
+            packageId: { $ref: '#/components/schemas/Id' }
+            kind: { $ref: '#/components/schemas/PackageKind' }
+            nativeKey: { type: string }
+            title: { type: string }
+            description: { type: string }
+            publisherName: { type: string }
+            submittedAt: { $ref: '#/components/schemas/Timestamp' }
+    NextCursor:
+      type: [string, 'null']
+      description: 无更多结果时为 null。
+    AccountPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AccountSummary' }
+        nextCursor: { $ref: '#/components/schemas/NextCursor' }
+    PackagePage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Package' }
+        nextCursor: { $ref: '#/components/schemas/NextCursor' }
+    VersionPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Version' }
+        nextCursor: { $ref: '#/components/schemas/NextCursor' }
+    ReviewPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Review' }
+        nextCursor: { $ref: '#/components/schemas/NextCursor' }
+    Problem:
+      type: object
+      required: [type, title, status, code, requestId]
+      properties:
+        type: { const: 'about:blank' }
+        title: { type: string }
+        status: { type: integer, minimum: 400, maximum: 599 }
+        code: { type: string }
+        requestId: { $ref: '#/components/schemas/Id' }
+        detail: { type: string }
+        field: { type: string }
+      examples:
+        - type: 'about:blank'
+          title: Conflict
+          status: 409
+          code: INVALID_STATE
+          requestId: d1464025-b9c7-41a8-96b1-8c7c538c6b4c
+          detail: 版本已经变化或当前状态不支持此操作。
